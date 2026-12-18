@@ -32,6 +32,45 @@ Parameters:
     Default: "rtb-0c89919b1ec9ba6e1"
 
 Resources:
+  # HTML Document Reference Extraction Lambda (Triggered by Orchestrator)
+  ReferenceExtractFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambda_functions/reference_extract/
+      Handler: app.handler
+      Runtime: python3.12
+      Environment:
+        Variables:
+          REFERENCE_OUTPUT_BUCKET: !Sub "orchestrator-bucket-${AWS::AccountId}-${AWS::Region}"
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource:
+                - !Sub "arn:${AWS::Partition}:s3:::mirrulations/raw-data/*/*/text-*/documents/*"
+                - !Sub "arn:${AWS::Partition}:s3:::orchestrator-bucket-${AWS::AccountId}-${AWS::Region}/raw-data/*/*/text-*/documents/*"
+            # Without ListBucket, S3 reports a missing metadata JSON as AccessDenied, not NoSuchKey.
+            - Effect: Allow
+              Action: s3:ListBucket
+              Resource:
+                - !Sub "arn:${AWS::Partition}:s3:::mirrulations"
+                - !Sub "arn:${AWS::Partition}:s3:::orchestrator-bucket-${AWS::AccountId}-${AWS::Region}"
+              Condition:
+                StringLike:
+                  s3:prefix: "raw-data/*/*/text-*/documents/*"
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+                - s3:PutObject
+              Resource:
+                - !Sub "arn:${AWS::Partition}:s3:::orchestrator-bucket-${AWS::AccountId}-${AWS::Region}/derived-data/*/*/mirrulations/document_references/documents_references/citeurl/*.references.json"
+                - !Sub "arn:${AWS::Partition}:s3:::orchestrator-bucket-${AWS::AccountId}-${AWS::Region}/derived-data/*/*/mirrulations/document_references/documents_metadata/*.metadata.json"
+      # Retain failed asynchronous invocations for investigation and replay.
+      EventInvokeConfig:
+        DestinationConfig:
+          OnFailure:
+            Type: SQS
+
   # VPC Endpoint for S3
   S3VPCEndpoint:
     Type: AWS::EC2::VPCEndpoint
@@ -99,6 +138,7 @@ Resources:
               - !GetAtt SQLCommentIngestFunction.Arn
               - !GetAtt OpenSearchCommentFunction.Arn
               - !GetAtt HTMSummaryIngestFunction.Arn
+              - !GetAtt ReferenceExtractFunction.Arn
               - !GetAtt OpenSearchTextExtractFunction.Arn
               - !GetAtt SQLFederalDocumentIngestFunction.Arn
       Events:
@@ -114,6 +154,7 @@ Resources:
           SQL_COMMENT_INGEST_FUNCTION: !Ref SQLCommentIngestFunction
           OPENSEARCH_COMMENT_INGEST_FUNCTION: !Ref OpenSearchCommentFunction
           HTM_SUMMARY_INGEST_FUNCTION: !Ref HTMSummaryIngestFunction
+          REFERENCE_EXTRACT_FUNCTION: !Ref ReferenceExtractFunction
           OPENSEARCH_TEXT_EXTRACT_FUNCTION: !Ref OpenSearchTextExtractFunction
           SQL_FEDERAL_DOCUMENT_INGEST_FUNCTION: !Ref SQLFederalDocumentIngestFunction
   
