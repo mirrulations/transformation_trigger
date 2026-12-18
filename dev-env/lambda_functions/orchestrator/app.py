@@ -2,6 +2,7 @@ import boto3
 import json
 import logging
 import os
+from urllib.parse import unquote_plus
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +38,8 @@ def extractS3(event):
 
     return {
         "bucket": bucket_name,
-        "file_key": object_key
+        # S3 notifications URL-encode the key, including spaces as "+".
+        "file_key": unquote_plus(object_key)
     }
 
 
@@ -70,6 +72,7 @@ def orch_lambda(event, context):
     sql_comment_function = os.environ.get("SQL_COMMENT_INGEST_FUNCTION")
     if not sql_comment_function:
         raise Exception("SQL comment ingest function name is not set in the environment variables")
+    reference_extract_function = os.environ.get("REFERENCE_EXTRACT_FUNCTION")
     htm_summary_function = os.environ.get("HTM_SUMMARY_INGEST_FUNCTION")
     if not htm_summary_function:
         raise Exception("HTM summary function name is not set in the environment variables")
@@ -153,11 +156,28 @@ def orch_lambda(event, context):
             }
         elif _is_html_summary_key(s3dict['file_key']):
             print("htm/html file found!")
-            response = lambda_client.invoke(
-                FunctionName=htm_summary_function,
-                InvocationType='RequestResponse',
-                Payload=json.dumps(s3dict)
+            parts = s3dict["file_key"].split("/")
+            is_document_html = (
+                len(parts) == 6
+                and parts[1] and parts[2]
+                and parts[3] == f"text-{parts[2]}"
+                and parts[4] == "documents"
             )
+            try:
+                # Queue reference extraction before waiting for the HTML summary.
+                if reference_extract_function and is_document_html:
+                    lambda_client.invoke(
+                        FunctionName=reference_extract_function,
+                        InvocationType="Event",
+                        Payload=json.dumps(s3dict),
+                    )
+            finally:
+                # Keep the existing HTML summary path active if queuing fails.
+                lambda_client.invoke(
+                    FunctionName=htm_summary_function,
+                    InvocationType="RequestResponse",
+                    Payload=json.dumps(s3dict),
+                )
             return {
                 'statusCode': 200,
                 'body': json.dumps('Lambda function invoked successfully')

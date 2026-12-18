@@ -21,3 +21,6 @@ pypdf
 reportlab
 
 dotenv
+
+# Run the reference worker tests with its deployed dependencies.
+-r lambda_functions/reference_extract/requirements.txt
